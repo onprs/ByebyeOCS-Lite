@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"errors"
 	"net/http"
 	"strings"
@@ -171,6 +172,10 @@ func (s *Server) handleGetPlan(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePausePlan(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	if err := s.deps.Store.UpdatePlanStatus(r.Context(), id, "paused"); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "not_found", "学习计划不存在")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "internal_error", "暂停计划失败")
 		return
 	}
@@ -183,6 +188,10 @@ func (s *Server) handlePausePlan(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleResumePlan(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	if err := s.deps.Store.UpdatePlanStatus(r.Context(), id, "running"); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "not_found", "学习计划不存在")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "internal_error", "恢复计划失败")
 		return
 	}
@@ -203,7 +212,31 @@ func (s *Server) handleUpdatePlanQuiz(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	if err := s.deps.Store.UpdatePlanQuizConfig(r.Context(), id, body.QuizEnabled, body.QuizModelID, body.QuizMode); err != nil {
+	mode := strings.TrimSpace(body.QuizMode)
+	if mode == "" {
+		mode = "cache_first"
+	}
+	if mode != "cache_first" && mode != "always_llm" {
+		writeError(w, http.StatusBadRequest, "bad_request", "无效的测验缓存策略")
+		return
+	}
+	modelID := strings.TrimSpace(body.QuizModelID)
+	if body.QuizEnabled && modelID != "" {
+		model, err := s.deps.Store.GetModel(r.Context(), modelID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "校验测验模型失败")
+			return
+		}
+		if model == nil || model.Disabled {
+			writeError(w, http.StatusBadRequest, "invalid_model", "所选测验模型不存在或已停用")
+			return
+		}
+	}
+	if err := s.deps.Store.UpdatePlanQuizConfig(r.Context(), id, body.QuizEnabled, modelID, mode); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "not_found", "学习计划不存在")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "internal_error", "更新测验配置失败")
 		return
 	}
@@ -216,6 +249,10 @@ func (s *Server) handleUpdatePlanQuiz(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleArchivePlan(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	if err := s.deps.Store.UpdatePlanStatus(r.Context(), id, "archived"); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "not_found", "学习计划不存在")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "internal_error", "归档计划失败")
 		return
 	}

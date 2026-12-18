@@ -1,8 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Cpu,
   Database,
+  ImagePlus,
   Play,
   Plus,
   RefreshCw,
@@ -21,6 +24,8 @@ import {
   api,
   formatRelativeTime,
 } from '../api/client';
+
+const TIKU_PAGE_SIZE = 30;
 
 interface Props {
   models: TikuModel[];
@@ -74,14 +79,20 @@ export function TikuPage({ models, slots, protocols, onRefreshModels, notify }: 
   const [queryType, setQueryType] = useState('single');
   const [queryTitle, setQueryTitle] = useState('');
   const [queryOptions, setQueryOptions] = useState('');
+  const [queryImages, setQueryImages] = useState<string[]>([]);
   const [querying, setQuerying] = useState(false);
   const [queryResult, setQueryResult] = useState<TikuQueryResult | null>(null);
 
   // 缓存与查询历史
   const [cacheSubTab, setCacheSubTab] = useState<'cache' | 'history'>('cache');
   const [cacheSearch, setCacheSearch] = useState('');
+  const [includeInvalidated, setIncludeInvalidated] = useState(false);
+  const [cachePage, setCachePage] = useState(0);
   const [cacheEntries, setCacheEntries] = useState<TikuCacheEntry[]>([]);
+  const [cacheTotal, setCacheTotal] = useState(0);
+  const [historyPage, setHistoryPage] = useState(0);
   const [queryHistory, setQueryHistory] = useState<TikuQueryRow[]>([]);
+  const [historyTotal, setHistoryTotal] = useState(0);
 
   useEffect(() => {
     setDefaultModelId(slots.default_model_id ?? '');
@@ -90,19 +101,37 @@ export function TikuPage({ models, slots, protocols, onRefreshModels, notify }: 
   }, [slots]);
 
   useEffect(() => {
+    setCachePage(0);
+  }, [cacheSearch, includeInvalidated]);
+
+  useEffect(() => {
     if (tab !== 'cache') return;
+    let cancelled = false;
     if (cacheSubTab === 'cache') {
       api
-        .listTikuCache(cacheSearch, 50, 0)
-        .then((res) => setCacheEntries(res.entries))
+        .listTikuCache(cacheSearch, TIKU_PAGE_SIZE, cachePage * TIKU_PAGE_SIZE, includeInvalidated)
+        .then((res) => {
+          if (!cancelled) {
+            setCacheEntries(res.entries);
+            setCacheTotal(res.total_count);
+          }
+        })
         .catch(() => {});
     } else {
       api
-        .listTikuQueries(50, 0)
-        .then((res) => setQueryHistory(res.queries))
+        .listTikuQueries(TIKU_PAGE_SIZE, historyPage * TIKU_PAGE_SIZE)
+        .then((res) => {
+          if (!cancelled) {
+            setQueryHistory(res.queries);
+            setHistoryTotal(res.total_count);
+          }
+        })
         .catch(() => {});
     }
-  }, [tab, cacheSubTab, cacheSearch]);
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, cacheSubTab, cacheSearch, includeInvalidated, cachePage, historyPage]);
 
   const openCreateModal = () => {
     setEditingId('');
@@ -244,6 +273,25 @@ export function TikuPage({ models, slots, protocols, onRefreshModels, notify }: 
     }
   };
 
+  const handleAddImages = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const remaining = Math.max(0, 4 - queryImages.length);
+    const chosen = Array.from(files).slice(0, remaining);
+    const readAsDataURL = (file: File) =>
+      new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+        reader.onerror = () => reject(new Error('读取图片失败'));
+        reader.readAsDataURL(file);
+      });
+    try {
+      const urls = (await Promise.all(chosen.map(readAsDataURL))).filter(Boolean);
+      setQueryImages((prev) => [...prev, ...urls].slice(0, 4));
+    } catch {
+      notify('读取图片文件失败', true);
+    }
+  };
+
   const handleQuerySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!queryTitle.trim()) {
@@ -259,6 +307,7 @@ export function TikuPage({ models, slots, protocols, onRefreshModels, notify }: 
         title: queryTitle,
         options: queryOptions,
         type: queryType,
+        images: queryImages.length > 0 ? queryImages : undefined,
       });
       setQueryResult(res.result);
     } catch (err) {
@@ -272,11 +321,16 @@ export function TikuPage({ models, slots, protocols, onRefreshModels, notify }: 
     try {
       await api.invalidateTikuCache(id);
       notify('已失效该条答案缓存');
-      setCacheEntries((prev) => prev.filter((item) => item.id !== id));
+      const res = await api.listTikuCache(cacheSearch, TIKU_PAGE_SIZE, cachePage * TIKU_PAGE_SIZE, includeInvalidated);
+      setCacheEntries(res.entries);
+      setCacheTotal(res.total_count);
     } catch (err) {
       notify(err instanceof Error ? err.message : '操作失败', true);
     }
   };
+
+  const cacheTotalPages = Math.max(1, Math.ceil(cacheTotal / TIKU_PAGE_SIZE));
+  const historyTotalPages = Math.max(1, Math.ceil(historyTotal / TIKU_PAGE_SIZE));
 
   return (
     <div className="stack" style={{ gap: 20 }}>
@@ -434,8 +488,13 @@ export function TikuPage({ models, slots, protocols, onRefreshModels, notify }: 
                               type="button"
                               className="btn btn-sm"
                               onClick={async () => {
-                                await api.toggleTikuModel(m.id, !m.disabled);
-                                onRefreshModels();
+                                try {
+                                  await api.toggleTikuModel(m.id, !m.disabled);
+                                  notify(m.disabled ? `已启用模型「${m.display_name}」` : `已停用模型「${m.display_name}」`);
+                                  onRefreshModels();
+                                } catch (err) {
+                                  notify(err instanceof Error ? err.message : '切换模型状态失败', true);
+                                }
                               }}
                             >
                               {m.disabled ? '启用' : '停用'}
@@ -445,9 +504,13 @@ export function TikuPage({ models, slots, protocols, onRefreshModels, notify }: 
                               className="btn btn-sm btn-danger"
                               onClick={async () => {
                                 if (!window.confirm(`确定删除模型「${m.display_name}」吗？`)) return;
-                                await api.deleteTikuModel(m.id);
-                                notify('模型已删除');
-                                onRefreshModels();
+                                try {
+                                  await api.deleteTikuModel(m.id);
+                                  notify('模型已删除');
+                                  onRefreshModels();
+                                } catch (err) {
+                                  notify(err instanceof Error ? err.message : '删除模型失败', true);
+                                }
                               }}
                             >
                               <Trash2 size={12} />
@@ -529,6 +592,61 @@ export function TikuPage({ models, slots, protocols, onRefreshModels, notify }: 
                   onChange={(e) => setQueryOptions(e.target.value)}
                 />
               </div>
+              <div className="field">
+                <div className="row-between">
+                  <label>题目附图（选填，最多 4 张）</label>
+                  <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
+                    <ImagePlus size={13} /> 添加图片
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      style={{ display: 'none' }}
+                      onChange={(e) => {
+                        handleAddImages(e.target.files);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
+                {queryImages.length > 0 && (
+                  <div className="row" style={{ gap: 8 }}>
+                    {queryImages.map((src, idx) => (
+                      <div key={idx} style={{ position: 'relative', width: 64, height: 64 }}>
+                        <img
+                          src={src}
+                          alt={`题目图片 ${idx + 1}`}
+                          style={{
+                            width: '100%',
+                            height: '100%',
+                            objectFit: 'cover',
+                            borderRadius: 8,
+                            border: '1px solid var(--border)',
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-icon"
+                          aria-label="移除图片"
+                          onClick={() => setQueryImages((prev) => prev.filter((_, i) => i !== idx))}
+                          style={{
+                            position: 'absolute',
+                            top: -6,
+                            right: -6,
+                            width: 20,
+                            height: 20,
+                            borderRadius: '50%',
+                            background: 'var(--surface)',
+                            border: '1px solid var(--border-strong)',
+                          }}
+                        >
+                          <X size={11} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
               <button type="submit" className="btn btn-primary" disabled={querying}>
                 <Sparkles size={15} /> {querying ? '正在作答…' : '查询答案'}
               </button>
@@ -594,18 +712,28 @@ export function TikuPage({ models, slots, protocols, onRefreshModels, notify }: 
               </button>
             </div>
             {cacheSubTab === 'cache' && (
-              <div style={{ position: 'relative' }}>
-                <Search
-                  size={14}
-                  style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--muted)' }}
-                />
-                <input
-                  className="input"
-                  style={{ paddingLeft: 30, width: 220, height: 34 }}
-                  placeholder="搜索缓存题目或答案…"
-                  value={cacheSearch}
-                  onChange={(e) => setCacheSearch(e.target.value)}
-                />
+              <div className="row" style={{ gap: 10 }}>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={includeInvalidated}
+                    onChange={(e) => setIncludeInvalidated(e.target.checked)}
+                  />
+                  <span>显示已失效</span>
+                </label>
+                <div style={{ position: 'relative' }}>
+                  <Search
+                    size={14}
+                    style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--muted)' }}
+                  />
+                  <input
+                    className="input"
+                    style={{ paddingLeft: 30, width: 220, height: 34 }}
+                    placeholder="搜索缓存题目或答案…"
+                    value={cacheSearch}
+                    onChange={(e) => setCacheSearch(e.target.value)}
+                  />
+                </div>
               </div>
             )}
           </div>
@@ -614,82 +742,151 @@ export function TikuPage({ models, slots, protocols, onRefreshModels, notify }: 
             cacheEntries.length === 0 ? (
               <div className="empty-state">
                 <Database size={26} />
-                <div>暂无生效中的精确答案缓存</div>
+                <div>{includeInvalidated ? '暂无匹配的精确答案缓存记录' : '暂无生效中的精确答案缓存'}</div>
               </div>
             ) : (
+              <>
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>题目</th>
+                        <th>缓存答案</th>
+                        <th>模型</th>
+                        <th>状态</th>
+                        <th>写入时间</th>
+                        <th style={{ textAlign: 'right' }}>操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {cacheEntries.map((item) => (
+                        <tr key={item.id}>
+                          <td style={{ maxWidth: 340 }}>
+                            <div className="truncate" title={item.question_title}>
+                              {item.question_title}
+                            </div>
+                            {item.question_options && (
+                              <div className="muted truncate" title={item.question_options}>
+                                {item.question_options}
+                              </div>
+                            )}
+                          </td>
+                          <td style={{ maxWidth: 220, fontWeight: 550 }}>{item.answer}</td>
+                          <td className="mono">{item.offering_id}</td>
+                          <td>
+                            {item.invalidated_at ? (
+                              <span className="badge badge-neutral">已失效</span>
+                            ) : (
+                              <span className="badge badge-green">生效中</span>
+                            )}
+                          </td>
+                          <td className="muted">{formatRelativeTime(item.created_at)}</td>
+                          <td style={{ textAlign: 'right' }}>
+                            {!item.invalidated_at && (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-danger"
+                                onClick={() => handleInvalidateCache(item.id)}
+                              >
+                                失效缓存
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {cacheTotalPages > 1 && (
+                  <div className="row-between" style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+                    <span className="muted">
+                      第 {cachePage + 1} / {cacheTotalPages} 页 · 共 {cacheTotal} 条
+                    </span>
+                    <div className="row" style={{ gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={cachePage === 0}
+                        onClick={() => setCachePage((p) => Math.max(0, p - 1))}
+                      >
+                        <ChevronLeft size={14} /> 上一页
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={cachePage + 1 >= cacheTotalPages}
+                        onClick={() => setCachePage((p) => Math.min(cacheTotalPages - 1, p + 1))}
+                      >
+                        下一页 <ChevronRight size={14} />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            )
+          ) : queryHistory.length === 0 ? (
+            <div className="empty-state">
+              <Database size={26} />
+              <div>暂无查询历史记录</div>
+            </div>
+          ) : (
+            <>
               <div className="table-wrap">
                 <table className="table">
                   <thead>
                     <tr>
-                      <th>题目</th>
-                      <th>缓存答案</th>
+                      <th>时间</th>
                       <th>模型</th>
-                      <th>写入时间</th>
-                      <th style={{ textAlign: 'right' }}>操作</th>
+                      <th>来源</th>
+                      <th>答案摘要</th>
+                      <th>耗时</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {cacheEntries.map((item) => (
-                      <tr key={item.id}>
-                        <td style={{ maxWidth: 340 }}>
-                          <div className="truncate" title={item.question_title}>
-                            {item.question_title}
-                          </div>
-                          {item.question_options && (
-                            <div className="muted truncate" title={item.question_options}>
-                              {item.question_options}
-                            </div>
-                          )}
+                    {queryHistory.map((row) => (
+                      <tr key={row.request_id}>
+                        <td className="muted">{formatRelativeTime(row.created_at)}</td>
+                        <td className="mono">{row.offering_id}</td>
+                        <td>
+                          <span className={`badge ${row.cache_hit ? 'badge-green' : 'badge-blue'}`}>
+                            {row.cache_hit ? '缓存命中' : '模型调用'}
+                          </span>
                         </td>
-                        <td style={{ maxWidth: 220, fontWeight: 550 }}>{item.answer}</td>
-                        <td className="mono">{item.offering_id}</td>
-                        <td className="muted">{formatRelativeTime(item.created_at)}</td>
-                        <td style={{ textAlign: 'right' }}>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-danger"
-                            onClick={() => handleInvalidateCache(item.id)}
-                          >
-                            失效缓存
-                          </button>
+                        <td style={{ maxWidth: 320 }} className="truncate">
+                          {row.answer || row.status}
                         </td>
+                        <td className="muted">{row.latency_ms} ms</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
-            )
-          ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>时间</th>
-                    <th>模型</th>
-                    <th>来源</th>
-                    <th>答案摘要</th>
-                    <th>耗时</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {queryHistory.map((row) => (
-                    <tr key={row.request_id}>
-                      <td className="muted">{formatRelativeTime(row.created_at)}</td>
-                      <td className="mono">{row.offering_id}</td>
-                      <td>
-                        <span className={`badge ${row.cache_hit ? 'badge-green' : 'badge-blue'}`}>
-                          {row.cache_hit ? '缓存命中' : '模型调用'}
-                        </span>
-                      </td>
-                      <td style={{ maxWidth: 320 }} className="truncate">
-                        {row.answer || row.status}
-                      </td>
-                      <td className="muted">{row.latency_ms} ms</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+              {historyTotalPages > 1 && (
+                <div className="row-between" style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+                  <span className="muted">
+                    第 {historyPage + 1} / {historyTotalPages} 页 · 共 {historyTotal} 条
+                  </span>
+                  <div className="row" style={{ gap: 6 }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={historyPage === 0}
+                      onClick={() => setHistoryPage((p) => Math.max(0, p - 1))}
+                    >
+                      <ChevronLeft size={14} /> 上一页
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={historyPage + 1 >= historyTotalPages}
+                      onClick={() => setHistoryPage((p) => Math.min(historyTotalPages - 1, p + 1))}
+                    >
+                      下一页 <ChevronRight size={14} />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
       )}

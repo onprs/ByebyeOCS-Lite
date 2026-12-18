@@ -37,17 +37,26 @@ func main() {
 	args := os.Args[1:]
 	if len(args) > 0 {
 		switch args[0] {
+		case "help", "-h", "--help":
+			printUsage()
+			return
 		case "version", "-v", "--version":
 			fmt.Printf("ByebyeOCS-Lite %s\n", version)
 			return
 		case "init-config":
 			if err := runInitConfig(args[1:]); err != nil {
+				if errors.Is(err, flag.ErrHelp) {
+					return
+				}
 				fmt.Fprintf(os.Stderr, "生成配置失败: %v\n", err)
 				os.Exit(1)
 			}
 			return
 		case "reset-password":
 			if err := runResetPassword(args[1:]); err != nil {
+				if errors.Is(err, flag.ErrHelp) {
+					return
+				}
 				fmt.Fprintf(os.Stderr, "重置密码失败: %v\n", err)
 				os.Exit(1)
 			}
@@ -58,9 +67,23 @@ func main() {
 	}
 
 	if err := runServe(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
 		slog.Error("服务运行异常退出", "error", err)
 		os.Exit(1)
 	}
+}
+
+func printUsage() {
+	fmt.Printf(`ByebyeOCS-Lite %s - 轻量级个人托管学习通刷课与题库系统
+
+用法:
+  byebyeocs-lite [serve] [-config config.yaml] [-listen 127.0.0.1:8080] [-data ./data]
+  byebyeocs-lite init-config [-out config.yaml] [-force]
+  byebyeocs-lite reset-password [-config config.yaml] [-data ./data] -password "<新密码>"
+  byebyeocs-lite version
+`, version)
 }
 
 func runInitConfig(args []string) error {

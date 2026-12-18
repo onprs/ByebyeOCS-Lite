@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -151,5 +153,22 @@ func TestRecoverRunningTasksOnBootProtectsSubmittedQuiz(t *testing.T) {
 	}
 	if quizTask.Status != "verifying" {
 		t.Fatalf("已进入提交阶段的测验任务必须转为 verifying 防止重提，实际: %s", quizTask.Status)
+	}
+}
+
+func TestOpenWithSpecialCharsPathAndMissingPlanReturnsErrNoRows(t *testing.T) {
+	ctx := context.Background()
+	specialDir := filepath.Join(t.TempDir(), "dir with space #1?2")
+	st, err := Open(filepath.Join(specialDir, "lite#test.db"))
+	if err != nil {
+		t.Fatalf("打开含特殊字符路径数据库失败: %v", err)
+	}
+	defer st.Close()
+
+	if err := st.UpdatePlanStatus(ctx, "non-existent-plan", "paused"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("更新不存在计划状态应返回 sql.ErrNoRows，实际: %v", err)
+	}
+	if err := st.UpdatePlanQuizConfig(ctx, "non-existent-plan", true, "m1", "cache_first"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("更新不存在计划测验配置应返回 sql.ErrNoRows，实际: %v", err)
 	}
 }

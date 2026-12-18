@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +21,24 @@ type Store struct {
 	writeMu sync.Mutex
 }
 
+// buildSQLiteDSN 构造跨平台安全的 SQLite 连接串，兼容 Windows 盘符与含特殊字符路径。
+func buildSQLiteDSN(path string) string {
+	const pragmas = "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)"
+	if path == ":memory:" {
+		return "file::memory:?cache=shared&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)"
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = filepath.Clean(path)
+	}
+	slashed := filepath.ToSlash(abs)
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
+	escaped := strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(slashed)
+	return "file://" + escaped + "?" + pragmas
+}
+
 // Open 打开或创建 SQLite 数据库，配置 WAL 模式并执行幂等架构迁移。
 func Open(path string) (*Store, error) {
 	if path != ":memory:" {
@@ -27,12 +46,7 @@ func Open(path string) (*Store, error) {
 			return nil, fmt.Errorf("创建数据目录失败: %w", err)
 		}
 	}
-	dsn := path
-	if path != ":memory:" {
-		dsn = fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)", path)
-	} else {
-		dsn = "file::memory:?cache=shared&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)"
-	}
+	dsn := buildSQLiteDSN(path)
 
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {

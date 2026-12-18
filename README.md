@@ -20,7 +20,19 @@
 
 ## 快速开始
 
-### 方式一：源码编译单二进制运行
+### 方式一：下载预编译版本
+
+从 [Releases](https://github.com/onprs/ByebyeOCS-Lite/releases) 下载对应系统架构的压缩包并解压运行：
+
+```bash
+# Linux / macOS 解压后直接启动（默认监听 127.0.0.1:8080，数据保存在 ./data）
+tar -xzf byebyeocs-lite-v0.1.0-linux-amd64.tar.gz
+./byebyeocs-lite
+```
+
+Windows 用户解压 zip 后双击或命令行执行 `byebyeocs-lite.exe`，启动后访问 `http://127.0.0.1:8080` 按页面提示设置管理员密码。
+
+### 方式二：源码编译单二进制运行
 
 ```bash
 git clone https://github.com/onprs/ByebyeOCS-Lite.git
@@ -37,7 +49,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/byebyeocs-lite ./cmd/by
 
 启动后访问 `http://127.0.0.1:8080`，按页面提示设置管理员密码即可进入控制台。
 
-### 方式二：Docker 运行
+### 方式三：Docker 运行
 
 ```bash
 git clone https://github.com/onprs/ByebyeOCS-Lite.git
@@ -65,6 +77,10 @@ docker run -d --name byebyeocs-lite \
 
 # 重置管理员密码（重置后所有历史登录会话自动失效）
 ./bin/byebyeocs-lite reset-password -data ./data -password "你的新密码"
+
+# 查看版本与命令帮助
+./bin/byebyeocs-lite version
+./bin/byebyeocs-lite --help
 ```
 
 ### 环境变量
@@ -74,10 +90,14 @@ docker run -d --name byebyeocs-lite \
 | `BYEBYEOCS_LISTEN` | 服务监听地址 | `127.0.0.1:8080` |
 | `BYEBYEOCS_DATA_DIR` | 数据库与加密主密钥存放目录 | `./data` |
 | `BYEBYEOCS_MASTER_KEY` | 自定义 64 位十六进制本地加密主密钥 | 自动生成在数据目录 |
+| `BYEBYEOCS_MASTER_KEY_FILE` | 自定义本地主密钥文件路径 | `<data_dir>/master.key` |
 | `BYEBYEOCS_SECURE_COOKIE` | 通过 HTTPS 反向代理暴露时设为 `true` | `false` |
 | `BYEBYEOCS_TRUSTED_ORIGINS` | 反向代理自定义域名列表（逗号分隔） | 空 |
 | `BYEBYEOCS_ADMIN_PASSWORD` | 首次启动自动初始化管理员密码（至少 8 位） | 空 |
 | `BYEBYEOCS_ALLOW_FAKE_IP` | 透明代理 Fake-IP 环境下设为 `true` | `false` |
+| `BYEBYEOCS_GLOBAL_CONCURRENCY` | 覆盖初始全局任务并发上限（1–256） | `16` |
+| `BYEBYEOCS_PER_ACCOUNT_CONCURRENCY` | 覆盖初始单账号并发上限（1–64） | `4` |
+| `BYEBYEOCS_TIKU_CONCURRENCY` | 覆盖初始题库查询并发上限（1–32） | `8` |
 
 完整配置文件模板见 [configs/config.example.yaml](configs/config.example.yaml)，systemd 服务模板见 [deploy/byebyeocs-lite.service](deploy/byebyeocs-lite.service)。
 

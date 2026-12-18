@@ -11,13 +11,13 @@ import (
 	"time"
 
 	chaoxing "github.com/onprs/ByebyeOCS-Chaoxing"
-	"github.com/onprs/ByebyeOCS-Tiku/tikutest"
 	"github.com/onprs/ByebyeOCS-Lite/internal/accounts"
 	"github.com/onprs/ByebyeOCS-Lite/internal/config"
 	"github.com/onprs/ByebyeOCS-Lite/internal/crypto"
 	"github.com/onprs/ByebyeOCS-Lite/internal/events"
 	"github.com/onprs/ByebyeOCS-Lite/internal/store"
 	"github.com/onprs/ByebyeOCS-Lite/internal/tikumgr"
+	"github.com/onprs/ByebyeOCS-Tiku/tikutest"
 )
 
 type fakePlatform struct {

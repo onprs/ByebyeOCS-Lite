@@ -1,0 +1,95 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build Web UI
+        run: |
+          npm --prefix web ci --no-audit --no-fund
+          npm --prefix web run build
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run Tests
+        run: |
+          go vet ./...
+          go test -race ./...
+
+      - name: Build Release Archives
+        shell: bash
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          mkdir -p dist
+          LDFLAGS="-s -w -X main.version=${VERSION}"
+
+          build_tar() {
+            local goos="$1"
+            local goarch="$2"
+            local pkg_dir="dist/stage-${goos}-${goarch}"
+            mkdir -p "${pkg_dir}"
+            CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" go build -trimpath -ldflags="${LDFLAGS}" -o "${pkg_dir}/byebyeocs-lite" ./cmd/byebyeocs-lite
+            cp LICENSE README.md configs/config.example.yaml "${pkg_dir}/"
+            tar -C "${pkg_dir}" -czf "dist/byebyeocs-lite-${TAG}-${goos}-${goarch}.tar.gz" .
+            rm -rf "${pkg_dir}"
+          }
+
+          build_zip() {
+            local goos="$1"
+            local goarch="$2"
+            local pkg_dir="dist/stage-${goos}-${goarch}"
+            mkdir -p "${pkg_dir}"
+            CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" go build -trimpath -ldflags="${LDFLAGS}" -o "${pkg_dir}/byebyeocs-lite.exe" ./cmd/byebyeocs-lite
+            cp LICENSE README.md configs/config.example.yaml "${pkg_dir}/"
+            (cd "${pkg_dir}" && zip -rq "../byebyeocs-lite-${TAG}-${goos}-${goarch}.zip" .)
+            rm -rf "${pkg_dir}"
+          }
+
+          build_tar linux amd64
+          build_tar linux arm64
+          build_tar darwin amd64
+          build_tar darwin arm64
+          build_zip windows amd64
+
+          (cd dist && sha256sum byebyeocs-lite-* > SHA256SUMS.txt)
+
+      - name: Upload Release Assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --clobber
+          else
+            gh release create "${TAG}" dist/* --title "${TAG}" --notes "ByebyeOCS-Lite ${TAG}"
+          fi

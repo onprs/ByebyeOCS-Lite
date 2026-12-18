@@ -1,6 +1,20 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Archive, Pause, Play, Plus, RotateCw, Search, Sparkles, X } from 'lucide-react';
+import {
+  Archive,
+  ChevronLeft,
+  ChevronRight,
+  Pause,
+  Play,
+  Plus,
+  RotateCw,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { Account, Course, Plan, PlanTask, TikuModel, api, kindLabel } from '../api/client';
+
+const TASK_PAGE_SIZE = 50;
 
 interface Props {
   accounts: Account[];
@@ -16,9 +30,17 @@ export function PlansPage({ accounts, plans, models, taskTick, onRefreshPlans, n
   const [statusFilter, setStatusFilter] = useState('');
   const [kindFilter, setKindFilter] = useState('');
   const [search, setSearch] = useState('');
+  const [taskPage, setTaskPage] = useState(0);
   const [tasks, setTasks] = useState<PlanTask[]>([]);
   const [totalTasks, setTotalTasks] = useState(0);
   const [loadingTasks, setLoadingTasks] = useState(false);
+
+  // 修改测验配置弹窗
+  const [quizEditPlan, setQuizEditPlan] = useState<Plan | null>(null);
+  const [editQuizEnabled, setEditQuizEnabled] = useState(false);
+  const [editQuizModelId, setEditQuizModelId] = useState('');
+  const [editQuizMode, setEditQuizMode] = useState<'cache_first' | 'always_llm'>('cache_first');
+  const [savingQuizEdit, setSavingQuizEdit] = useState(false);
 
   // 新建计划弹窗状态
   const [createOpen, setCreateOpen] = useState(false);
@@ -42,6 +64,10 @@ export function PlansPage({ accounts, plans, models, taskTick, onRefreshPlans, n
   }, [plans, selectedPlanId]);
 
   useEffect(() => {
+    setTaskPage(0);
+  }, [selectedPlanId, statusFilter, kindFilter, search]);
+
+  useEffect(() => {
     if (!selectedPlanId) {
       setTasks([]);
       setTotalTasks(0);
@@ -55,7 +81,8 @@ export function PlansPage({ accounts, plans, models, taskTick, onRefreshPlans, n
         status: statusFilter,
         kind: kindFilter,
         search,
-        limit: 100,
+        limit: TASK_PAGE_SIZE,
+        offset: taskPage * TASK_PAGE_SIZE,
       })
       .then((res) => {
         if (!cancelled) {
@@ -70,7 +97,7 @@ export function PlansPage({ accounts, plans, models, taskTick, onRefreshPlans, n
     return () => {
       cancelled = true;
     };
-  }, [selectedPlanId, statusFilter, kindFilter, search, taskTick]);
+  }, [selectedPlanId, statusFilter, kindFilter, search, taskPage, taskTick]);
 
   useEffect(() => {
     if (!createOpen) return;
@@ -140,7 +167,11 @@ export function PlansPage({ accounts, plans, models, taskTick, onRefreshPlans, n
         quiz_mode: quizMode,
         auto_start: true,
       });
-      notify(`计划「${res.plan.name}」已创建并开始执行`);
+      notify(
+        res.plan.status === 'completed'
+          ? `计划「${res.plan.name}」内任务已全部确认完成`
+          : `计划「${res.plan.name}」已创建并开始执行`,
+      );
       setCreateOpen(false);
       setPlanName('');
       setSelectedPlanId(res.plan.id);
@@ -188,7 +219,35 @@ export function PlansPage({ accounts, plans, models, taskTick, onRefreshPlans, n
     }
   };
 
+  const openQuizEdit = (plan: Plan) => {
+    setQuizEditPlan(plan);
+    setEditQuizEnabled(plan.quiz_enabled);
+    setEditQuizModelId(plan.quiz_model_id || '');
+    setEditQuizMode(plan.quiz_mode === 'always_llm' ? 'always_llm' : 'cache_first');
+  };
+
+  const handleSaveQuizEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quizEditPlan) return;
+    setSavingQuizEdit(true);
+    try {
+      await api.updatePlanQuiz(quizEditPlan.id, {
+        quiz_enabled: editQuizEnabled,
+        quiz_model_id: editQuizEnabled ? editQuizModelId : '',
+        quiz_mode: editQuizMode,
+      });
+      notify(`已更新「${quizEditPlan.name}」的测验作答策略`);
+      setQuizEditPlan(null);
+      onRefreshPlans();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '更新测验配置失败', true);
+    } finally {
+      setSavingQuizEdit(false);
+    }
+  };
+
   const selectedPlan = plans.find((p) => p.id === selectedPlanId);
+  const totalPages = Math.max(1, Math.ceil(totalTasks / TASK_PAGE_SIZE));
 
   const statusText = (s: string) => {
     switch (s) {
@@ -292,6 +351,9 @@ export function PlansPage({ accounts, plans, models, taskTick, onRefreshPlans, n
                           {p.status === 'running' ? '暂停' : '恢复'}
                         </button>
                       )}
+                      <button type="button" className="btn btn-sm" onClick={() => openQuizEdit(p)}>
+                        <SlidersHorizontal size={13} /> 测验策略
+                      </button>
                     </div>
                     <button type="button" className="btn btn-sm btn-ghost" onClick={() => handleArchivePlan(p)}>
                       <Archive size={13} /> 归档
@@ -342,6 +404,7 @@ export function PlansPage({ accounts, plans, models, taskTick, onRefreshPlans, n
                 <option value="confirmed">已确认完成</option>
                 <option value="attention">需关注</option>
                 <option value="closed">平台已关闭</option>
+                <option value="unsupported">暂不支持</option>
               </select>
               <select
                 className="select"
@@ -453,6 +516,98 @@ export function PlansPage({ accounts, plans, models, taskTick, onRefreshPlans, n
                 )}
               </tbody>
             </table>
+          </div>
+
+          {totalPages > 1 && (
+            <div className="row-between" style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+              <span className="muted">
+                第 {taskPage + 1} / {totalPages} 页 · 共 {totalTasks} 条任务
+              </span>
+              <div className="row" style={{ gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={taskPage === 0}
+                  onClick={() => setTaskPage((p) => Math.max(0, p - 1))}
+                >
+                  <ChevronLeft size={14} /> 上一页
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={taskPage + 1 >= totalPages}
+                  onClick={() => setTaskPage((p) => Math.min(totalPages - 1, p + 1))}
+                >
+                  下一页 <ChevronRight size={14} />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {quizEditPlan && (
+        <div className="modal-backdrop" onClick={() => setQuizEditPlan(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3 className="card-title">调整测验作答策略 · {quizEditPlan.name}</h3>
+              <button type="button" className="btn btn-ghost btn-icon" onClick={() => setQuizEditPlan(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveQuizEdit}>
+              <div className="modal-body">
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={editQuizEnabled}
+                    onChange={(e) => setEditQuizEnabled(e.target.checked)}
+                  />
+                  <span>启用章节测验自动答题并提交</span>
+                </label>
+
+                {editQuizEnabled && (
+                  <div className="stack">
+                    <div className="field">
+                      <label>答题模型</label>
+                      <select
+                        className="select"
+                        value={editQuizModelId}
+                        onChange={(e) => setEditQuizModelId(e.target.value)}
+                      >
+                        <option value="">跟随题库默认模型</option>
+                        {models
+                          .filter((m) => !m.disabled)
+                          .map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.display_name} ({m.model})
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label>作答缓存策略</label>
+                      <select
+                        className="select"
+                        value={editQuizMode}
+                        onChange={(e) => setEditQuizMode(e.target.value as 'cache_first' | 'always_llm')}
+                      >
+                        <option value="cache_first">优先命中精确缓存（推荐）</option>
+                        <option value="always_llm">跳过缓存，始终调用模型</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
+              </div>
+              <div className="modal-footer">
+                <button type="button" className="btn" onClick={() => setQuizEditPlan(null)}>
+                  取消
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={savingQuizEdit}>
+                  {savingQuizEdit ? '保存中…' : '保存并即时生效'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

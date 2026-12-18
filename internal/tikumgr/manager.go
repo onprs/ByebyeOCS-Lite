@@ -10,10 +10,10 @@ import (
 	"time"
 
 	chaoxing "github.com/onprs/ByebyeOCS-Chaoxing"
-	tiku "github.com/onprs/ByebyeOCS-Tiku"
 	"github.com/onprs/ByebyeOCS-Lite/internal/config"
 	"github.com/onprs/ByebyeOCS-Lite/internal/crypto"
 	"github.com/onprs/ByebyeOCS-Lite/internal/store"
+	tiku "github.com/onprs/ByebyeOCS-Tiku"
 )
 
 // SlotsProvider 提供当前题库默认主答、图片转述、音频转写槽位及缓存 TTL。
@@ -30,8 +30,12 @@ type Manager struct {
 	slots         SlotsProvider
 	registry      *tiku.Registry
 	client        *tiku.Client
-	engine        *tiku.Engine
 	allowLoopback bool
+
+	engineMu      sync.RWMutex
+	engine        *tiku.Engine
+	engineConc    int
+	engineTTLDays int
 
 	reloadMu sync.Mutex
 }
@@ -57,25 +61,12 @@ func NewManager(ctx context.Context, s *store.Store, cipher *crypto.Cipher, cfg 
 	}
 
 	registry := tiku.NewRegistry(nil, nil)
-	engine, err := tiku.NewEngine(tiku.Options{
-		Registry: registry,
-		Client:   client,
-		Store:    s.TikuStore(),
-		Limits: tiku.Limits{
-			MaxOutputTokens: cfg.MaxOutputTokens,
-			Concurrency:     cfg.Concurrency,
-			Timeout:         time.Duration(cfg.TimeoutSeconds) * time.Second,
-		},
-		Cache: tiku.CacheOptions{
-			TTLDays:       cfg.CacheTTLDays,
-			MaxTTLDays:    cfg.MaxCacheTTLDays,
-			SharedEnabled: true,
-		},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("初始化题库核心引擎失败: %w", err)
+	conc := cfg.Concurrency
+	if slots != nil {
+		if snap := slots.Snapshot(); snap.TikuConcurrency > 0 {
+			conc = snap.TikuConcurrency
+		}
 	}
-
 	m := &Manager{
 		store:         s,
 		cipher:        cipher,
@@ -83,16 +74,49 @@ func NewManager(ctx context.Context, s *store.Store, cipher *crypto.Cipher, cfg 
 		slots:         slots,
 		registry:      registry,
 		client:        client,
-		engine:        engine,
 		allowLoopback: cfg.AllowLoopbackUpstreams,
 	}
+	engine, err := m.newEngine(conc)
+	if err != nil {
+		return nil, fmt.Errorf("初始化题库核心引擎失败: %w", err)
+	}
+	m.engine = engine
+	m.engineConc = conc
+	m.engineTTLDays = m.effectiveCacheTTLDays()
 	if err := m.ReloadRegistry(ctx); err != nil {
 		return nil, err
 	}
 	return m, nil
 }
 
-// ReloadRegistry 从数据库读取全部模型、解密密钥并原子替换运行时注册表。
+func (m *Manager) newEngine(concurrency int) (*tiku.Engine, error) {
+	if concurrency <= 0 {
+		concurrency = m.cfg.Concurrency
+	}
+	return tiku.NewEngine(tiku.Options{
+		Registry: m.registry,
+		Client:   m.client,
+		Store:    m.store.TikuStore(),
+		Limits: tiku.Limits{
+			MaxOutputTokens: m.cfg.MaxOutputTokens,
+			Concurrency:     concurrency,
+			Timeout:         time.Duration(m.cfg.TimeoutSeconds) * time.Second,
+		},
+		Cache: tiku.CacheOptions{
+			TTLDays:       m.effectiveCacheTTLDays(),
+			MaxTTLDays:    m.cfg.MaxCacheTTLDays,
+			SharedEnabled: true,
+		},
+	})
+}
+
+func (m *Manager) currentEngine() *tiku.Engine {
+	m.engineMu.RLock()
+	defer m.engineMu.RUnlock()
+	return m.engine
+}
+
+// ReloadRegistry 从数据库读取全部模型、解密密钥并原子替换运行时注册表；若题库并发变更则同步重建引擎。
 func (m *Manager) ReloadRegistry(ctx context.Context) error {
 	m.reloadMu.Lock()
 	defer m.reloadMu.Unlock()
@@ -115,11 +139,15 @@ func (m *Manager) ReloadRegistry(ctx context.Context) error {
 	}
 
 	defaultID, captionID, audioID := "", "", ""
+	targetConc := m.cfg.Concurrency
 	if m.slots != nil {
 		snap := m.slots.Snapshot()
 		defaultID = snap.TikuDefaultModelID
 		captionID = snap.TikuCaptionModelID
 		audioID = snap.TikuAudioModelID
+		if snap.TikuConcurrency > 0 {
+			targetConc = snap.TikuConcurrency
+		}
 	}
 	// 如果尚未显式指定默认模型，则自动选取第一个未停用模型作为默认，降低开箱门槛。
 	if defaultID == "" {
@@ -130,7 +158,25 @@ func (m *Manager) ReloadRegistry(ctx context.Context) error {
 			}
 		}
 	}
-	return m.registry.ReplaceWithDefaultSlots(items, keys, defaultID, captionID, audioID)
+	if err := m.registry.ReplaceWithDefaultSlots(items, keys, defaultID, captionID, audioID); err != nil {
+		return err
+	}
+	targetTTL := m.effectiveCacheTTLDays()
+	m.engineMu.RLock()
+	needRebuild := m.engine == nil || (targetConc > 0 && targetConc != m.engineConc) || targetTTL != m.engineTTLDays
+	m.engineMu.RUnlock()
+	if needRebuild {
+		nextEngine, err := m.newEngine(targetConc)
+		if err != nil {
+			return fmt.Errorf("热更新题库引擎失败: %w", err)
+		}
+		m.engineMu.Lock()
+		m.engine = nextEngine
+		m.engineConc = targetConc
+		m.engineTTLDays = targetTTL
+		m.engineMu.Unlock()
+	}
+	return nil
 }
 
 // SaveModelInput 是新增或更新题库上游模型的请求载荷。
@@ -257,7 +303,7 @@ func (m *Manager) DeleteModel(ctx context.Context, id string) error {
 
 // SetModelDisabled 启用或停用指定模型并同步到引擎与注册表。
 func (m *Manager) SetModelDisabled(ctx context.Context, id string, disabled bool) error {
-	if err := m.engine.SetModelDisabled(ctx, id, disabled); err != nil {
+	if err := m.currentEngine().SetModelDisabled(ctx, id, disabled); err != nil {
 		return err
 	}
 	return m.ReloadRegistry(ctx)
@@ -296,7 +342,7 @@ func (m *Manager) DiscoverModels(ctx context.Context, protocol, baseURL, apiKey,
 	if err := tiku.ValidateConnection(strings.TrimSpace(protocol), strings.TrimRight(strings.TrimSpace(baseURL), "/"), key != "", m.allowLoopback); err != nil {
 		return nil, err
 	}
-	discovered, err := m.engine.DiscoverModels(ctx, strings.TrimSpace(protocol), strings.TrimRight(strings.TrimSpace(baseURL), "/"), key)
+	discovered, err := m.currentEngine().DiscoverModels(ctx, strings.TrimSpace(protocol), strings.TrimRight(strings.TrimSpace(baseURL), "/"), key)
 	if err != nil {
 		return nil, err
 	}
@@ -312,7 +358,7 @@ func (m *Manager) CheckReachability(ctx context.Context, protocol, baseURL, apiK
 	if err := tiku.ValidateConnection(strings.TrimSpace(protocol), strings.TrimRight(strings.TrimSpace(baseURL), "/"), key != "", m.allowLoopback); err != nil {
 		return err
 	}
-	return m.engine.CheckReachability(ctx, strings.TrimSpace(protocol), strings.TrimRight(strings.TrimSpace(baseURL), "/"), key)
+	return m.currentEngine().CheckReachability(ctx, strings.TrimSpace(protocol), strings.TrimRight(strings.TrimSpace(baseURL), "/"), key)
 }
 
 // TestModel 对已保存的模型执行连通性（connectivity）或功能性（functional）实测。
@@ -320,7 +366,7 @@ func (m *Manager) TestModel(ctx context.Context, modelID, kind string, confirmCo
 	if strings.TrimSpace(kind) == "" {
 		kind = "connectivity"
 	}
-	return m.engine.TestModel(ctx, strings.TrimSpace(modelID), strings.TrimSpace(kind), confirmCost)
+	return m.currentEngine().TestModel(ctx, strings.TrimSpace(modelID), strings.TrimSpace(kind), confirmCost)
 }
 
 // ManualQueryInput 是控制台独立在线查题的请求入参。
@@ -349,7 +395,7 @@ func (m *Manager) ManualQuery(ctx context.Context, input ManualQueryInput) (*tik
 	}
 	ttlDays := m.effectiveCacheTTLDays()
 	reqID := tiku.NewUUID()
-	return m.engine.Answer(ctx, tiku.Request{
+	return m.currentEngine().Answer(ctx, tiku.Request{
 		RequestID:       reqID,
 		ModelOfferingID: modelID,
 		Mode:            mode,
@@ -427,7 +473,7 @@ func (m *Manager) AnswerWorkQuestion(ctx context.Context, idempotencyKey, modelI
 		},
 	}
 
-	resp, err := m.engine.Answer(ctx, req, idempotencyKey)
+	resp, err := m.currentEngine().Answer(ctx, req, idempotencyKey)
 	if err != nil {
 		tikuErr := tiku.AsError(err)
 		switch tikuErr.Code {
@@ -482,7 +528,7 @@ func (m *Manager) InvalidateCache(ctx context.Context, entryID, reason string) (
 	if strings.TrimSpace(reason) == "" {
 		reason = "manual_invalidation"
 	}
-	return m.engine.InvalidateCache(ctx, strings.TrimSpace(entryID), "", strings.TrimSpace(reason), "admin")
+	return m.currentEngine().InvalidateCache(ctx, strings.TrimSpace(entryID), "", strings.TrimSpace(reason), "admin")
 }
 
 func (m *Manager) effectiveOutputBudget(modelID string) int {

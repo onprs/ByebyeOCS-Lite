@@ -6,11 +6,26 @@ import (
 	"testing"
 
 	chaoxing "github.com/onprs/ByebyeOCS-Chaoxing"
-	"github.com/onprs/ByebyeOCS-Tiku/tikutest"
 	"github.com/onprs/ByebyeOCS-Lite/internal/config"
 	"github.com/onprs/ByebyeOCS-Lite/internal/crypto"
 	"github.com/onprs/ByebyeOCS-Lite/internal/store"
+	"github.com/onprs/ByebyeOCS-Tiku/tikutest"
 )
+
+type stubSlotsProvider struct {
+	settings store.RuntimeSettings
+}
+
+func (p *stubSlotsProvider) Snapshot() store.RuntimeSettings {
+	return p.settings
+}
+
+func (p *stubSlotsProvider) UpdateTikuSlots(_ context.Context, defaultID, captionID, audioID string) (store.RuntimeSettings, error) {
+	p.settings.TikuDefaultModelID = defaultID
+	p.settings.TikuCaptionModelID = captionID
+	p.settings.TikuAudioModelID = audioID
+	return p.settings, nil
+}
 
 func TestManagerLifecycleExactCacheAndWorkAnswer(t *testing.T) {
 	ctx := context.Background()
@@ -42,7 +57,14 @@ func TestManagerLifecycleExactCacheAndWorkAnswer(t *testing.T) {
 	cfg := config.Defaults().Tiku
 	cfg.AllowLoopbackUpstreams = true
 
-	mgr, err := NewManager(ctx, st, cipher, cfg, nil, Options{Client: upstream.NewClient(t)})
+	slots := &stubSlotsProvider{
+		settings: store.RuntimeSettings{
+			TikuConcurrency:  4,
+			TikuCacheTTLDays: 15,
+		},
+	}
+
+	mgr, err := NewManager(ctx, st, cipher, cfg, slots, Options{Client: upstream.NewClient(t)})
 	if err != nil {
 		t.Fatalf("初始化题库管理器失败: %v", err)
 	}
@@ -129,5 +151,16 @@ func TestManagerLifecycleExactCacheAndWorkAnswer(t *testing.T) {
 	})
 	if err != nil || resp3.Cache.Hit || upstream.Calls() != 2 {
 		t.Fatalf("缓存失效后应重新请求上游，实际: hit=%v calls=%d err=%v", resp3.Cache.Hit, upstream.Calls(), err)
+	}
+
+	// 动态调整 TikuConcurrency 与 TikuCacheTTLDays 后 ReloadRegistry 触发热重建引擎
+	prevEngine := mgr.currentEngine()
+	slots.settings.TikuConcurrency = 12
+	slots.settings.TikuCacheTTLDays = 45
+	if err := mgr.ReloadRegistry(ctx); err != nil {
+		t.Fatalf("热重载题库配置失败: %v", err)
+	}
+	if mgr.currentEngine() == prevEngine || mgr.engineConc != 12 || mgr.engineTTLDays != 45 {
+		t.Fatalf("题库并发与 TTL 热更新未触发引擎重建: conc=%d ttl=%d", mgr.engineConc, mgr.engineTTLDays)
 	}
 }

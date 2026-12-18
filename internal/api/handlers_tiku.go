@@ -4,8 +4,8 @@ import (
 	"net/http"
 	"strings"
 
-	tiku "github.com/onprs/ByebyeOCS-Tiku"
 	"github.com/onprs/ByebyeOCS-Lite/internal/tikumgr"
+	tiku "github.com/onprs/ByebyeOCS-Tiku"
 )
 
 func (s *Server) handleListTikuModels(w http.ResponseWriter, r *http.Request) {

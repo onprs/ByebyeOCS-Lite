@@ -199,6 +199,17 @@ export function SettingsPage({ settings, metrics, onUpdated, notify }: Props) {
                 />
               </div>
               <div className="field">
+                <label>题库查询并发上限（1–32）</label>
+                <input
+                  className="input"
+                  type="number"
+                  min={1}
+                  max={32}
+                  value={form.tiku_concurrency}
+                  onChange={(e) => setForm({ ...form, tiku_concurrency: Number(e.target.value) })}
+                />
+              </div>
+              <div className="field">
                 <label>题库精确缓存有效期（天）</label>
                 <input
                   className="input"

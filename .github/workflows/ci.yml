@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   verify:
@@ -27,13 +31,23 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.26"
+          go-version-file: go.mod
           cache: true
+
+      - name: Format & Module Check
+        run: |
+          files=$(gofmt -l cmd internal)
+          test -z "$files" || { printf '需要 gofmt：\n%s\n' "$files"; exit 1; }
+          go mod verify
+          go mod tidy -diff
 
       - name: Go Vet & Race Tests
         run: |
           go vet ./...
           go test -race ./...
 
-      - name: Build Single Binary
-        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/byebyeocs-lite ./cmd/byebyeocs-lite
+      - name: Cross-Platform Build Check
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o bin/byebyeocs-lite-linux-amd64 ./cmd/byebyeocs-lite
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o bin/byebyeocs-lite-linux-arm64 ./cmd/byebyeocs-lite
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o bin/byebyeocs-lite-windows-amd64.exe ./cmd/byebyeocs-lite

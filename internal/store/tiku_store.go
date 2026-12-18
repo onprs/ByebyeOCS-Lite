@@ -53,17 +53,17 @@ func (m StoredModel) ToTikuModel() tiku.Model {
 
 // TikuQueryRow 是供控制台展示的查题历史条目。
 type TikuQueryRow struct {
-	RequestID      string          `json:"request_id"`
-	OfferingID     string          `json:"offering_id"`
-	Mode           string          `json:"mode"`
-	Status         string          `json:"status"`
-	Answer         string          `json:"answer"`
-	CacheHit       bool            `json:"cache_hit"`
-	CacheEntryID   *string         `json:"cache_entry_id,omitempty"`
-	Usage          json.RawMessage `json:"usage,omitempty"`
-	LatencyMS      int64           `json:"latency_ms"`
-	CreatedAt      time.Time       `json:"created_at"`
-	CompletedAt    time.Time       `json:"completed_at"`
+	RequestID    string          `json:"request_id"`
+	OfferingID   string          `json:"offering_id"`
+	Mode         string          `json:"mode"`
+	Status       string          `json:"status"`
+	Answer       string          `json:"answer"`
+	CacheHit     bool            `json:"cache_hit"`
+	CacheEntryID *string         `json:"cache_entry_id,omitempty"`
+	Usage        json.RawMessage `json:"usage,omitempty"`
+	LatencyMS    int64           `json:"latency_ms"`
+	CreatedAt    time.Time       `json:"created_at"`
+	CompletedAt  time.Time       `json:"completed_at"`
 }
 
 // TikuCacheRow 是供控制台管理的精确答案缓存条目。

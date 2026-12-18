@@ -219,6 +219,7 @@ export interface TikuCacheEntry {
   answer: string;
   expires_at: string;
   invalidated_at?: string;
+  invalidation_reason?: string;
   created_at: string;
 }
 
@@ -339,13 +340,19 @@ export const api = {
       `/api/v1/tiku/models/${id}/test`,
       { method: 'POST', body: JSON.stringify({ kind, confirm_cost }) },
     ),
-  queryTiku: (payload: { model_id: string; mode: string; title: string; options: string; type: string }) =>
-    request<{ result: TikuQueryResult }>('/api/v1/tiku/query', { method: 'POST', body: JSON.stringify(payload) }),
+  queryTiku: (payload: {
+    model_id: string;
+    mode: string;
+    title: string;
+    options: string;
+    type: string;
+    images?: string[];
+  }) => request<{ result: TikuQueryResult }>('/api/v1/tiku/query', { method: 'POST', body: JSON.stringify(payload) }),
   listTikuQueries: (limit = 30, offset = 0) =>
     request<{ queries: TikuQueryRow[]; total_count: number }>(`/api/v1/tiku/queries?limit=${limit}&offset=${offset}`),
-  listTikuCache: (search = '', limit = 30, offset = 0) =>
+  listTikuCache: (search = '', limit = 30, offset = 0, includeInvalidated = false) =>
     request<{ entries: TikuCacheEntry[]; total_count: number }>(
-      `/api/v1/tiku/cache?search=${encodeURIComponent(search)}&limit=${limit}&offset=${offset}`,
+      `/api/v1/tiku/cache?search=${encodeURIComponent(search)}&include_invalidated=${includeInvalidated ? 'true' : 'false'}&limit=${limit}&offset=${offset}`,
     ),
   invalidateTikuCache: (id: string) =>
     request<{ ok: boolean }>(`/api/v1/tiku/cache/${id}/invalidate`, { method: 'POST', body: JSON.stringify({ reason: 'manual' }) }),

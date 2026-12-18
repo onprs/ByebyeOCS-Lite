@@ -1,7 +1,7 @@
 BINARY := byebyeocs-lite
 VERSION ?= 0.1.0
 
-.PHONY: build build-web build-go test vet clean
+.PHONY: build build-web build-go fmt vet test clean
 
 build-web:
 	npm --prefix web ci
@@ -12,6 +12,9 @@ build-go:
 
 build: build-web build-go
 
+fmt:
+	gofmt -w cmd internal
+
 vet:
 	go vet ./...
 
@@ -19,4 +22,4 @@ test:
 	go test -race ./...
 
 clean:
-	rm -rf bin internal/webui/dist/assets internal/webui/dist/index.html
+	rm -rf bin dist internal/webui/dist/assets internal/webui/dist/index.html

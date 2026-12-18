@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/onprs/ByebyeOCS-Tiku/tikutest"
+	chaoxing "github.com/onprs/ByebyeOCS-Chaoxing"
 	"github.com/onprs/ByebyeOCS-Lite/internal/accounts"
 	"github.com/onprs/ByebyeOCS-Lite/internal/auth"
 	"github.com/onprs/ByebyeOCS-Lite/internal/config"
@@ -19,6 +19,7 @@ import (
 	"github.com/onprs/ByebyeOCS-Lite/internal/runner"
 	"github.com/onprs/ByebyeOCS-Lite/internal/store"
 	"github.com/onprs/ByebyeOCS-Lite/internal/tikumgr"
+	"github.com/onprs/ByebyeOCS-Tiku/tikutest"
 )
 
 func TestAPIAuthSettingsAndTikuLifecycle(t *testing.T) {
@@ -155,6 +156,109 @@ func TestAPIAuthSettingsAndTikuLifecycle(t *testing.T) {
 	rec = doJSON(srv, http.MethodGet, "/api/v1/dashboard", nil, cookies, "")
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("改密后旧会话应当立即失效，实际状态码: %d", rec.Code)
+	}
+
+	// 8. 重新登录并测试计划生命周期与 404 校验
+	rec = doJSON(srv, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"password": "NewStrongPassword456",
+	}, nil, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("新密码登录失败: %d %s", rec.Code, rec.Body.String())
+	}
+	cookies = rec.Result().Cookies()
+
+	// 不存在的计划返回 404
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodPost, "/api/v1/plans/missing-id/pause", nil},
+		{http.MethodPost, "/api/v1/plans/missing-id/resume", nil},
+		{http.MethodPatch, "/api/v1/plans/missing-id/quiz", map[string]any{"quiz_enabled": false, "quiz_mode": "cache_first"}},
+		{http.MethodDelete, "/api/v1/plans/missing-id", nil},
+	} {
+		rec = doJSON(srv, tc.method, tc.path, tc.body, cookies, "")
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s %s 预期 404，实际: %d %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 创建账号与课程快照，验证计划创建、修改测验策略、暂停、恢复、重调度与归档
+	sessCT, _ := cipher.Encrypt([]byte(`{"cookies":[]}`), "account-session:uid-api")
+	acc, err := st.UpsertAccount(ctx, store.Account{
+		ID: "acc-api", Subject: "uid-api", DisplayName: "API 账号",
+		SessionCiphertext: sessCT, SessionExpiresAt: time.Now().Add(24 * time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("准备账号失败: %v", err)
+	}
+	courses, err := st.UpsertCourseSummaries(ctx, acc.ID, []chaoxing.PlatformCourse{
+		{ExternalCourseID: "c-api", ExternalClassID: "cls-api", CPI: "cpi-api", Title: "计算机网络", PlatformState: "active"},
+	})
+	if err != nil || len(courses) != 1 {
+		t.Fatalf("准备课程失败: %v", err)
+	}
+	if err := st.SaveCourseSnapshot(ctx, courses[0].ID, chaoxing.PlatformCourseSnapshot{
+		Title: "计算机网络",
+		Chapters: []chaoxing.PlatformChapter{{
+			ExternalID: "ch-api", Title: "第一章", SortOrder: 1,
+			Attachments: []chaoxing.PlatformAttachment{
+				{ObjectID: "o1", TaskPointID: "tp1", Kind: "quiz", Title: "测验一", SortOrder: 1},
+			},
+		}},
+	}); err != nil {
+		t.Fatalf("准备章节失败: %v", err)
+	}
+
+	rec = doJSON(srv, http.MethodPost, "/api/v1/plans", map[string]any{
+		"account_id":    acc.ID,
+		"name":          "网络测试计划",
+		"scope":         map[string]any{"course_ids": []string{courses[0].ID}, "task_kinds": []string{"quiz"}},
+		"quiz_enabled":  true,
+		"quiz_model_id": "api-gpt",
+		"quiz_mode":     "cache_first",
+		"auto_start":    false,
+	}, cookies, "")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("创建计划失败: %d %s", rec.Code, rec.Body.String())
+	}
+	var planOut struct {
+		Plan store.Plan `json:"plan"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &planOut); err != nil {
+		t.Fatalf("解析计划响应失败: %v", err)
+	}
+
+	rec = doJSON(srv, http.MethodPatch, "/api/v1/plans/"+planOut.Plan.ID+"/quiz", map[string]any{
+		"quiz_enabled":  true,
+		"quiz_model_id": "api-gpt",
+		"quiz_mode":     "always_llm",
+	}, cookies, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("修改测验策略失败: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doJSON(srv, http.MethodGet, "/api/v1/tasks?plan_id="+planOut.Plan.ID, nil, cookies, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("查询任务队列失败: %d %s", rec.Code, rec.Body.String())
+	}
+	var tasksOut struct {
+		Tasks []store.PlanTask `json:"tasks"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &tasksOut)
+	if len(tasksOut.Tasks) != 1 {
+		t.Fatalf("预期任务数 1，实际: %d", len(tasksOut.Tasks))
+	}
+
+	rec = doJSON(srv, http.MethodPost, "/api/v1/tasks/"+tasksOut.Tasks[0].ID+"/reschedule", map[string]bool{"recheck_answer": true}, cookies, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("重调度任务失败: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doJSON(srv, http.MethodDelete, "/api/v1/plans/"+planOut.Plan.ID, nil, cookies, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("归档计划失败: %d %s", rec.Code, rec.Body.String())
 	}
 }
 

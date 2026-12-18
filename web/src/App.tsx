@@ -66,6 +66,8 @@ function ConsoleApp() {
   const [liveLogs, setLiveLogs] = useState<LiveLogItem[]>([]);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastSeq = useRef(0);
+  const accRefreshTimer = useRef<number | null>(null);
+  const planRefreshTimer = useRef<number | null>(null);
 
   const notify = useCallback((message: string, isError = false) => {
     const id = ++toastSeq.current;
@@ -142,6 +144,22 @@ function ConsoleApp() {
     } catch {}
   }, []);
 
+  const scheduleRefreshAccounts = useCallback(() => {
+    if (accRefreshTimer.current !== null) return;
+    accRefreshTimer.current = window.setTimeout(() => {
+      accRefreshTimer.current = null;
+      refreshAccounts();
+    }, 250);
+  }, [refreshAccounts]);
+
+  const scheduleRefreshPlans = useCallback(() => {
+    if (planRefreshTimer.current !== null) return;
+    planRefreshTimer.current = window.setTimeout(() => {
+      planRefreshTimer.current = null;
+      refreshPlans();
+    }, 250);
+  }, [refreshPlans]);
+
   useEffect(() => {
     loadAuth();
   }, [loadAuth]);
@@ -167,7 +185,7 @@ function ConsoleApp() {
         const data = JSON.parse((e as MessageEvent).data);
         if (data.message) pushLog(data.message, data.status === 'error' ? 'amber' : 'info');
       } catch {}
-      refreshAccounts();
+      scheduleRefreshAccounts();
     });
 
     es.addEventListener('task.progress', (e) => {
@@ -179,22 +197,46 @@ function ConsoleApp() {
     });
 
     es.addEventListener('task.updated', () => {
-      refreshPlans();
+      scheduleRefreshPlans();
     });
 
     es.addEventListener('plan.updated', () => {
-      refreshPlans();
+      scheduleRefreshPlans();
+    });
+
+    es.addEventListener('plan.archived', () => {
+      scheduleRefreshPlans();
     });
 
     es.addEventListener('account.updated', () => {
-      refreshAccounts();
+      scheduleRefreshAccounts();
+    });
+
+    es.addEventListener('account.deleted', () => {
+      scheduleRefreshAccounts();
+      scheduleRefreshPlans();
+    });
+
+    es.addEventListener('settings.updated', (e) => {
+      try {
+        const data = JSON.parse((e as MessageEvent).data);
+        if (data.settings) setSettings(data.settings);
+      } catch {}
     });
 
     return () => {
       es.close();
       setSseOnline(false);
+      if (accRefreshTimer.current !== null) {
+        window.clearTimeout(accRefreshTimer.current);
+        accRefreshTimer.current = null;
+      }
+      if (planRefreshTimer.current !== null) {
+        window.clearTimeout(planRefreshTimer.current);
+        planRefreshTimer.current = null;
+      }
     };
-  }, [authStatus?.authenticated, loadAll, pushLog, refreshAccounts, refreshPlans]);
+  }, [authStatus?.authenticated, loadAll, pushLog, scheduleRefreshAccounts, scheduleRefreshPlans]);
 
   if (!authStatus) {
     return (

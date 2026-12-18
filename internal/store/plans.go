@@ -329,9 +329,15 @@ SELECT status, COUNT(*) FROM plan_tasks WHERE plan_id = ? GROUP BY status`, plan
 // UpdatePlanStatus 更新计划状态（running / paused / completed / archived）。
 func (s *Store) UpdatePlanStatus(ctx context.Context, planID, status string) error {
 	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE plans SET status = ?, updated_at = ? WHERE id = ?`,
+		res, err := tx.ExecContext(ctx, `UPDATE plans SET status = ?, updated_at = ? WHERE id = ?`,
 			status, formatTime(time.Now()), planID)
-		return err
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return sql.ErrNoRows
+		}
+		return nil
 	})
 }
 
@@ -341,10 +347,16 @@ func (s *Store) UpdatePlanQuizConfig(ctx context.Context, planID string, enabled
 		mode = "cache_first"
 	}
 	return s.withWriteTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `
+		res, err := tx.ExecContext(ctx, `
 UPDATE plans SET quiz_enabled = ?, quiz_model_id = ?, quiz_mode = ?, updated_at = ? WHERE id = ?`,
 			boolToInt(enabled), modelID, mode, formatTime(time.Now()), planID)
-		return err
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return sql.ErrNoRows
+		}
+		return nil
 	})
 }
 
