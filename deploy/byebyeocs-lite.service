@@ -1,0 +1,15 @@
+[Unit]
+Description=ByebyeOCS-Lite Personal Chaoxing Hosting Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/byebyeocs-lite
+ExecStart=/opt/byebyeocs-lite/byebyeocs-lite -config /opt/byebyeocs-lite/config.yaml
+Restart=on-failure
+RestartSec=5s
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

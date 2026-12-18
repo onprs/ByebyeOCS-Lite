@@ -1,0 +1,50 @@
+# ByebyeOCS-Lite 配置文件示例
+# 所有配置项均提供安全默认值，可直接零配置启动（默认监听 127.0.0.1:8080，数据保存在 ./data）
+
+server:
+  # 监听地址。若通过反向代理暴露公网，建议保持 127.0.0.1:8080；局域网直接访问可设为 0.0.0.0:8080
+  listen: "127.0.0.1:8080"
+  # 反向代理 HTTPS 暴露时设为 true，Session Cookie 将启用 Secure 标志
+  secure_cookie: false
+  # 允许访问的额外 Origin（用于反代自定义域名，留空则自动按当前请求 Host 校验同源）
+  trusted_origins: []
+
+storage:
+  # SQLite 数据库与自动生成的本地加密密钥目录
+  data_dir: "./data"
+  # 可选：自定义本地主密钥文件路径（默认位于 <data_dir>/master.key，权限 0600）
+  # 也可通过环境变量 BYEBYEOCS_MASTER_KEY 提供 64 位十六进制密钥
+  master_key_file: ""
+
+auth:
+  # 管理员会话有效期（小时）
+  session_ttl_hours: 168
+
+learning:
+  # 并发与节流参数（均可在 Web 控制台设置页实时热调整）
+  global_concurrency: 16
+  per_account_concurrency: 4
+  chapter_concurrency: 6
+  request_interval_ms: 300
+  request_interval_floor_ms: 100
+  # 学习通会话探针（默认使用账户资料页探针）
+  subject_probe_url: "https://passport2.chaoxing.com/mooc/accountManage"
+  school_probe_url: "https://i.chaoxing.com/base/cacheUserOrg"
+  subject_ttl_hours: 24
+  # 若运行在透明代理（TUN Fake-IP 198.18.0.0/15）网络环境下，可设为 true
+  allow_fake_ip: false
+
+tiku:
+  # 题库并发上限（1-32）
+  concurrency: 8
+  # 单次上游模型请求超时（秒）
+  timeout_seconds: 90
+  # 单题默认输出 token 上限
+  max_output_tokens: 16384
+  # 精确答案缓存默认有效期（天）与最大有效期（天）
+  cache_ttl_days: 30
+  max_cache_ttl_days: 365
+  # 是否允许本地回环上游（如本机 Ollama http://127.0.0.1:11434）
+  allow_loopback_upstreams: true
+  # 透明代理 Fake-IP 放行（配合 allow_loopback_upstreams 使用）
+  allow_fake_ip: false

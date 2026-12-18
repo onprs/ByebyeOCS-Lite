@@ -1,0 +1,33 @@
+# 运行时数据与本地配置
+data/
+*.db
+*.db-shm
+*.db-wal
+config.yaml
+config.local.yaml
+.env
+.env.*
+!.env.example
+.local/
+
+# 构建产物
+/bin/
+/dist/
+/byebyeocs-lite
+/byebyeocs-lite.exe
+*.out
+coverage.txt
+
+# 前端依赖与缓存
+web/node_modules/
+web/.vite/
+web/dist/
+internal/webui/dist/*
+!internal/webui/dist/.gitkeep
+
+# 操作系统与编辑器
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
